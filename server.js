@@ -113,11 +113,12 @@ function loadState() {
       const raw = JSON.parse(fs.readFileSync(STATE_FILE, "utf8"));
       return {
         shareEnabled: !!raw.shareEnabled,
-        token: FIXED_SHARE_TOKEN || (typeof raw.token === "string" && raw.token ? raw.token : randomToken()),
+        token: (typeof raw.token === "string" && raw.token) ? raw.token : (FIXED_SHARE_TOKEN || randomToken()),
         settings: { ...DEFAULT_SETTINGS, ...(raw.settings && typeof raw.settings === "object" ? raw.settings : {}) },
         lastRadar: raw.lastRadar && typeof raw.lastRadar === "object" ? raw.lastRadar : null,
         lastRadarMs: Number(raw.lastRadarMs || 0) || 0,
         lastPushMs: Number(raw.lastPushMs || 0) || 0,
+        accessRequests: Array.isArray(raw.accessRequests) ? raw.accessRequests : [],
       };
     }
   } catch (e) {
@@ -130,12 +131,12 @@ function loadState() {
     lastRadar: null,
     lastRadarMs: 0,
     lastPushMs: 0,
+    accessRequests: [],
   };
 }
 
 let state = loadState();
-// If a fixed token is configured, always prefer it (keeps the public link stable).
-if (FIXED_SHARE_TOKEN) state.token = FIXED_SHARE_TOKEN;
+// FIXED_SHARE_TOKEN acts as default only when there is no saved token (fresh deploy).
 let saveTimer = null;
 
 function scheduleSave() {
@@ -152,6 +153,7 @@ function scheduleSave() {
         lastRadar: state.lastRadar,
         lastRadarMs: state.lastRadarMs,
         lastPushMs: state.lastPushMs,
+        accessRequests: getAccessRequests(),
       };
       fs.writeFileSync(STATE_FILE, JSON.stringify(toSave));
     } catch (e) {
@@ -186,6 +188,35 @@ function requireAgent(req, res, next) {
   next();
 }
 
+function cleanName(v) {
+  let s = String(v || "").trim();
+  s = s.replace(/[\x00-\x1f\x7f]/g, "").trim();
+  if (s.length > 32) s = s.slice(0, 32).trim();
+  return s;
+}
+function makeId(prefix = "r") {
+  return prefix + "_" + crypto.randomBytes(8).toString("hex");
+}
+function getAccessRequests() {
+  if (!Array.isArray(state.accessRequests)) state.accessRequests = [];
+  const cutoff = nowMs() - 7 * 24 * 60 * 60 * 1000;
+  state.accessRequests = state.accessRequests
+    .filter(r => r && typeof r === "object" && (Number(r.createdMs) || 0) >= cutoff)
+    .slice(-100);
+  return state.accessRequests;
+}
+function findAccessRequest(requestId) {
+  const id = String(requestId || "").trim();
+  if (!id) return null;
+  return getAccessRequests().find(r => r.id === id) || null;
+}
+function findApprovedAccess(token, accessKey) {
+  const t = String(token || "");
+  const k = String(accessKey || "").trim();
+  if (!t || !k) return null;
+  return getAccessRequests().find(r => r && r.token === t && r.accessKey === k && r.status === "approved") || null;
+}
+
 function sanitizeSettings(input) {
   const out = { ...DEFAULT_SETTINGS };
   if (!input || typeof input !== "object") return out;
@@ -204,6 +235,12 @@ function buildShareStatus(req) {
   const token = state.token;
   const sharePath = state.shareEnabled ? `/radar-share?token=${encodeURIComponent(token)}` : "";
   const shareUrl = (state.shareEnabled && hasPublicBase) ? (base + sharePath) : "";
+  const pending = getAccessRequests()
+    .filter(r => r && r.status === "pending" && r.token === token)
+    .sort((a,b)=>(Number(b.createdMs)||0)-(Number(a.createdMs)||0))
+    .slice(0, 30)
+    .map(r => ({ id: r.id, name: r.name || "", createdMs: Number(r.createdMs)||0 }));
+  const approvedCount = getAccessRequests().filter(r => r && r.status === "approved" && r.token === token).length;
   return {
     ok: true,
     enabled: !!state.shareEnabled,
@@ -217,6 +254,7 @@ function buildShareStatus(req) {
     port: base ? (base.startsWith("https://") ? 443 : 80) : PORT,
     fixedLink: !!FIXED_SHARE_TOKEN,
     settings: { ...state.settings },
+    access: { pending, approvedCount },
   };
 }
 
@@ -345,6 +383,11 @@ app.get("/api/radar/public", (req, res) => {
   if (!state.shareEnabled || !token || token !== state.token) {
     return res.status(401).json({ ok: false, error: "invalid_token", available: false, waiting: true, ts: nowMs() });
   }
+  const accessKey = String(req.query.access || req.query.key || "").trim();
+  const approved = findApprovedAccess(token, accessKey);
+  if (!approved) {
+    return res.status(401).json({ ok: false, error: "access_required", accessRequired: true, available: false, waiting: true, ts: nowMs() });
+  }
   res.setHeader("Cache-Control", "no-store");
   return res.json(buildPublicRadarPayload());
 });
@@ -354,6 +397,10 @@ app.get("/radar-map", (req, res) => {
   const token = String(req.query.token || "");
   if (!state.shareEnabled || !token || token !== state.token) {
     return res.status(401).json({ ok: false, error: "unauthorized" });
+  }
+  const accessKey = String(req.query.access || req.query.key || "").trim();
+  if (!findApprovedAccess(token, accessKey)) {
+    return res.status(401).json({ ok: false, error: "access_required" });
   }
   const candidates = [
     ["radar_map.jpg", "image/jpeg"],
@@ -374,6 +421,51 @@ app.get("/radar-map", (req, res) => {
 
 app.get("/api/health", (_req, res) => {
   res.json({ ok: true, service: "zerobypass-cloud-radar", ts: nowMs(), shareEnabled: !!state.shareEnabled, hasAgentKey: !!AGENT_KEY, hasPublicBaseUrl: !!normalizePublicBaseUrl(PUBLIC_BASE_URL), fixedShareToken: !!FIXED_SHARE_TOKEN, lastRadarAgeMs: state.lastRadarMs ? (nowMs() - state.lastRadarMs) : null });
+});
+
+// --- Public access request flow (shared radar viewer asks owner for approval) ---
+app.post("/api/radar/access/request", (req, res) => {
+  const body = req.body && typeof req.body === "object" ? req.body : {};
+  const token = String(body.token || req.query.token || "").trim();
+  const name = cleanName(body.name);
+  if (!state.shareEnabled || !token || token !== state.token) {
+    return res.status(401).json({ ok: false, error: "invalid_token" });
+  }
+  if (!name) {
+    return res.status(400).json({ ok: false, error: "name_required" });
+  }
+  const reqs = getAccessRequests();
+  const item = {
+    id: makeId("acc"),
+    token,
+    name,
+    status: "pending",
+    createdMs: nowMs(),
+    viewerSecret: crypto.randomBytes(16).toString("hex"),
+    accessKey: "",
+    resolvedMs: 0,
+  };
+  reqs.push(item);
+  while (reqs.length > 100) reqs.shift();
+  state.accessRequests = reqs;
+  scheduleSave();
+  return res.json({ ok: true, requestId: item.id, viewerSecret: item.viewerSecret, status: item.status });
+});
+
+app.get("/api/radar/access/status", (req, res) => {
+  const token = String(req.query.token || "").trim();
+  const requestId = String(req.query.requestId || "").trim();
+  const viewerSecret = String(req.query.viewerSecret || "").trim();
+  if (!state.shareEnabled || !token || token !== state.token) {
+    return res.status(401).json({ ok: false, error: "invalid_token" });
+  }
+  const item = findAccessRequest(requestId);
+  if (!item || item.token !== token || item.viewerSecret !== viewerSecret) {
+    return res.status(404).json({ ok: false, error: "not_found" });
+  }
+  const out = { ok: true, requestId: item.id, status: item.status, name: item.name || "" };
+  if (item.status === "approved" && item.accessKey) out.accessKey = item.accessKey;
+  return res.json(out);
 });
 
 // --- Agent API (authenticated by AGENT_KEY) ---
@@ -399,15 +491,30 @@ app.post("/api/agent/share", requireAgent, (req, res) => {
 
   if (typeof body.enabled === "boolean") state.shareEnabled = body.enabled;
   if (body.rotateToken === true) {
-    if (FIXED_SHARE_TOKEN) {
-      // Keep the configured fixed token stable; don't rotate it from the client.
-      state.token = FIXED_SHARE_TOKEN;
-    } else {
-      state.token = randomToken();
-    }
+    // Rotate link/token (invalidates old shared URL). Works even when a default SHARE_TOKEN is configured.
+    state.token = randomToken();
   }
   if (body.settings && typeof body.settings === "object") {
     state.settings = sanitizeSettings({ ...state.settings, ...body.settings });
+  }
+  // Access request moderation (owner approves/denies viewer by name)
+  if (body.accessResolve && typeof body.accessResolve === "object") {
+    const rid = String(body.accessResolve.requestId || body.accessResolve.id || "").trim();
+    const approve = body.accessResolve.approve === true;
+    const deny = body.accessResolve.approve === false || body.accessResolve.deny === true;
+    const item = findAccessRequest(rid);
+    if (item && item.token === state.token) {
+      if (approve) {
+        item.status = "approved";
+        item.resolvedMs = nowMs();
+        if (!item.accessKey) item.accessKey = crypto.randomBytes(18).toString("hex");
+      } else if (deny) {
+        item.status = "denied";
+        item.resolvedMs = nowMs();
+        item.accessKey = "";
+      }
+      scheduleSave();
+    }
   }
   // If someone enables sharing but token is missing, make one.
   if (state.shareEnabled && !state.token) state.token = randomToken();

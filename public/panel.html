@@ -628,7 +628,6 @@ button{cursor:pointer}
 
   <main class="main">
     <div id="pageContainer" class="page-fade"></div>
-    <div class="footer-note">Dica: clique em um campo de bind para capturar tecla ou botao do mouse (Mouse 1-5). Esc cancela. As alteracoes sao aplicadas em tempo real e salvas automaticamente.</div>
   </main>
 </div>
 
@@ -1613,6 +1612,119 @@ const RADAR_SHARE = (() => {
     return { shared:false, token:'', publicRadarApi:'/api/radar/public', radarMapUrl:'/radar-map' };
   }
 })();
+
+const RADAR_ACCESS = {
+  requestId: localStorage.getItem('radar_access_req_' + (RADAR_SHARE.token||'')) || '',
+  viewerSecret: localStorage.getItem('radar_access_sec_' + (RADAR_SHARE.token||'')) || '',
+  status: localStorage.getItem('radar_access_status_' + (RADAR_SHARE.token||'')) || '',
+  accessKey: localStorage.getItem('radar_access_key_' + (RADAR_SHARE.token||'')) || '',
+  name: localStorage.getItem('radar_access_name_' + (RADAR_SHARE.token||'')) || '',
+  error: ''
+};
+function saveRadarAccess(){
+  const t = RADAR_SHARE.token || '';
+  try{
+    if(RADAR_ACCESS.requestId) localStorage.setItem('radar_access_req_' + t, RADAR_ACCESS.requestId); else localStorage.removeItem('radar_access_req_' + t);
+    if(RADAR_ACCESS.viewerSecret) localStorage.setItem('radar_access_sec_' + t, RADAR_ACCESS.viewerSecret); else localStorage.removeItem('radar_access_sec_' + t);
+    if(RADAR_ACCESS.status) localStorage.setItem('radar_access_status_' + t, RADAR_ACCESS.status); else localStorage.removeItem('radar_access_status_' + t);
+    if(RADAR_ACCESS.accessKey) localStorage.setItem('radar_access_key_' + t, RADAR_ACCESS.accessKey); else localStorage.removeItem('radar_access_key_' + t);
+    if(RADAR_ACCESS.name) localStorage.setItem('radar_access_name_' + t, RADAR_ACCESS.name); else localStorage.removeItem('radar_access_name_' + t);
+  }catch(_){}
+}
+function getRadarPublicApiUrl(){
+  const base = (RADAR_SHARE && RADAR_SHARE.publicRadarApi) ? RADAR_SHARE.publicRadarApi : '/api/radar/public';
+  const u = new URL(base, window.location.origin);
+  if(RADAR_SHARE && RADAR_SHARE.token) u.searchParams.set('token', RADAR_SHARE.token);
+  if(RADAR_ACCESS && RADAR_ACCESS.accessKey) u.searchParams.set('access', RADAR_ACCESS.accessKey);
+  return u.pathname + (u.search || '');
+}
+async function submitRadarAccessRequest(){
+  const inp = qs('#radarAccessName');
+  const name = inp ? String(inp.value||'').trim() : String(RADAR_ACCESS.name||'').trim();
+  if(!name){ RADAR_ACCESS.error = 'Digite seu nome.'; renderRadarAccessGate(); return; }
+  RADAR_ACCESS.error = '';
+  try{
+    const r = await fetch('/api/radar/access/request', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ token: RADAR_SHARE.token, name })});
+    const j = await r.json();
+    if(!j || !j.ok){ RADAR_ACCESS.error = (j && j.error) ? String(j.error) : 'Falha ao solicitar acesso.'; renderRadarAccessGate(); return; }
+    RADAR_ACCESS.requestId = String(j.requestId||'');
+    RADAR_ACCESS.viewerSecret = String(j.viewerSecret||'');
+    RADAR_ACCESS.status = String(j.status||'pending');
+    RADAR_ACCESS.name = name;
+    RADAR_ACCESS.accessKey = '';
+    saveRadarAccess();
+    renderRadarAccessGate();
+    startRadarAccessPolling();
+  }catch(e){ RADAR_ACCESS.error = 'Falha ao solicitar acesso.'; renderRadarAccessGate(); }
+}
+let _radarAccessPoll = null;
+function startRadarAccessPolling(){
+  if(!RADAR_SHARE.shared) return;
+  if(_radarAccessPoll) return;
+  _radarAccessPoll = setInterval(async ()=>{
+    if(!RADAR_SHARE.shared) return;
+    if(RADAR_ACCESS.status === 'approved' && RADAR_ACCESS.accessKey) { stopRadarAccessPolling(); return; }
+    if(!RADAR_ACCESS.requestId || !RADAR_ACCESS.viewerSecret) return;
+    try{
+      const u = '/api/radar/access/status?token=' + encodeURIComponent(RADAR_SHARE.token||'') + '&requestId=' + encodeURIComponent(RADAR_ACCESS.requestId) + '&viewerSecret=' + encodeURIComponent(RADAR_ACCESS.viewerSecret);
+      const r = await fetch(u, {cache:'no-store'});
+      const j = await r.json();
+      if(j && j.ok){
+        RADAR_ACCESS.status = String(j.status||RADAR_ACCESS.status||'pending');
+        if(j.accessKey){ RADAR_ACCESS.accessKey = String(j.accessKey); }
+        saveRadarAccess();
+        if(RADAR_ACCESS.status === 'approved' && RADAR_ACCESS.accessKey){
+          stopRadarAccessPolling();
+          boot();
+          return;
+        }
+        renderRadarAccessGate();
+      } else if(j && j.error === 'not_found'){
+        RADAR_ACCESS.status = 'new'; RADAR_ACCESS.requestId=''; RADAR_ACCESS.viewerSecret=''; RADAR_ACCESS.accessKey=''; saveRadarAccess(); renderRadarAccessGate();
+      }
+    }catch(_){}
+  }, 2000);
+}
+function stopRadarAccessPolling(){ if(_radarAccessPoll){ clearInterval(_radarAccessPoll); _radarAccessPoll=null; } }
+function renderRadarAccessGate(){
+  const app = qs('#app');
+  if(!app) return;
+  const st = RADAR_ACCESS.status || 'new';
+  const name = esc(RADAR_ACCESS.name || '');
+  const msg = RADAR_ACCESS.error ? `<div style="margin-top:10px;color:#ff9b9b;">${esc(RADAR_ACCESS.error)}</div>` : '';
+  let body = '';
+  if(st === 'pending' && RADAR_ACCESS.requestId){
+    body = `
+      <div style="color:#d7d7dd;line-height:1.6;">Pedido enviado como <b>${name}</b>.</div>
+      <div style="margin-top:10px;color:#f0c36a;">Aguardando aprova\u00e7\u00e3o do dono do radar...</div>
+      <div class="small muted" style="margin-top:10px;">Quando for aceito, o radar vai abrir automaticamente.</div>`;
+  } else if(st === 'denied'){
+    body = `
+      <div style="color:#ff9b9b;line-height:1.6;">Seu pedido foi recusado.</div>
+      <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;">
+        <input id="radarAccessName" class="inp" type="text" maxlength="32" placeholder="Seu nome" value="${name}" style="flex:1;min-width:220px;background:#111114;color:#f2f2f5;border:1px solid #3a3a42;">
+        <button class="btn sm primary" onclick="submitRadarAccessRequest()">Pedir acesso de novo</button>
+      </div>`;
+  } else {
+    body = `
+      <div style="color:#d7d7dd;line-height:1.6;">Digite seu nome para pedir acesso ao radar.</div>
+      <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;">
+        <input id="radarAccessName" class="inp" type="text" maxlength="32" placeholder="Seu nome" value="${name}" style="flex:1;min-width:220px;background:#111114;color:#f2f2f5;border:1px solid #3a3a42;">
+        <button class="btn sm primary" onclick="submitRadarAccessRequest()">Pedir acesso</button>
+      </div>`;
+  }
+  app.innerHTML = `
+    <div style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;background:#0f0f12;">
+      <div style="max-width:560px;width:100%;background:#17171b;border:1px solid #2a2a31;border-radius:16px;padding:24px;box-shadow:0 10px 30px rgba(0,0,0,.35);">
+        <div style="display:inline-block;padding:6px 10px;border-radius:999px;background:#1e1630;color:#d6b6ff;border:1px solid #3a2858;font-size:12px;margin-bottom:14px;">Radar compartilh\u00e1vel</div>
+        <h2 style="margin:0 0 8px 0;color:#f2f2f5;font-size:22px;">Acesso ao radar</h2>
+        ${body}
+        ${msg}
+      </div>
+    </div>`;
+  const inp = qs('#radarAccessName');
+  if(inp){ inp.addEventListener('keydown', (e)=>{ if(e.key==='Enter'){ e.preventDefault(); submitRadarAccessRequest(); } }); }
+}
 state.radarShare = { enabled:false, shareUrl:'', baseUrl:'', localBaseUrl:'', token:'', loading:false, loaded:false, error:'' };
 
 function applyRadarSettingsObject(obj){
@@ -1741,6 +1853,39 @@ function getRadarShareEffectiveUrl(){
   return '';
 }
 function onRadarShareBaseUrlInput(v){ /* compat no-op (cloud usa URL fixa) */ }
+
+function renderRadarAccessRequests(share){
+  if(RADAR_SHARE.shared) return '';
+  const access = (share && share.access) || {};
+  const pending = Array.isArray(access.pending) ? access.pending : [];
+  if(!pending.length) return '';
+  const rows = pending.map(r => {
+    const name = esc(r.name || 'Sem nome');
+    const id = esc(r.id || '');
+    return `<div style="display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:8px 10px;border:1px solid #2d2d33;border-radius:10px;background:#141418;">
+      <div style="color:#f2f2f5;font-size:13px;"><b>${name}</b> <span class="small muted">quer acessar o radar</span></div>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <button class="btn sm primary" onclick="resolveRadarAccess('${id}', true)">Aceitar</button>
+        <button class="btn sm danger" onclick="resolveRadarAccess('${id}', false)">Recusar</button>
+      </div>
+    </div>`;
+  }).join('');
+  return `<div style="margin-top:12px;display:flex;flex-direction:column;gap:8px;">
+    <div class="small muted">Pedidos de acesso:</div>
+    ${rows}
+  </div>`;
+}
+
+async function resolveRadarAccess(requestId, approve){
+  if(RADAR_SHARE.shared) return;
+  try{
+    const j = await api('/api/radar/share', {method:'POST', body: JSON.stringify({ accessResolve: { requestId: String(requestId||''), approve: !!approve } })});
+    state.radarShare = { ...(state.radarShare||{}), ...j, loaded:true, loading:false, error:'' };
+    if(state.page==='radar') renderPage(false);
+  }catch(e){
+    showNotice('Falha ao responder pedido: ' + (e && e.message ? e.message : e), true);
+  }
+}
 async function refreshRadarShareStatus(){
   if(RADAR_SHARE.shared) return;
   try{
@@ -1771,9 +1916,9 @@ async function setRadarShareEnabled(enabled){
 async function copyRadarShareLink(){
   try{
     const share = state.radarShare || {};
-    const url = getRadarShareEffectiveUrl ? getRadarShareEffectiveUrl() : ((share && share.shareUrl) ? String(share.shareUrl) : '');
-    if(!share.enabled){ showNotice('Ative o compartilhamento primeiro.', true); return; }
-    if(!url){ showNotice('Link ainda indisponivel. Configure a PUBLIC_BASE_URL no servidor hospedado (URL fixa) e tente novamente.', true); return; }
+    const defaultUrl = 'https://radar-cloud-pbg4.onrender.com/radar-share?token=GhLfZ8I2za5kmsSlbYmNnpWkFhA-Pq_N';
+    const url = (getRadarShareEffectiveUrl ? getRadarShareEffectiveUrl() : ((share && share.shareUrl) ? String(share.shareUrl) : '')) || defaultUrl;
+    if(!url){ showNotice('Link indisponível no momento.', true); return; }
     if(navigator.clipboard && navigator.clipboard.writeText){
       await navigator.clipboard.writeText(url);
       showNotice('Link do radar copiado.', false);
@@ -1836,7 +1981,8 @@ function ensureRadarMapLoading(){
   img.onload = ()=>{ img._radar.state='ready'; try{ if(state.page==='radar') drawRadar(); }catch(_){} };
   img.onerror = ()=>{ img._radar.state='error'; try{ if(state.page==='radar') drawRadar(); }catch(_){} };
   // Served by local webpanel. In shared mode this includes a share token query param.
-  const base = (RADAR_SHARE && RADAR_SHARE.radarMapUrl) ? RADAR_SHARE.radarMapUrl : '/radar-map';
+  const base0 = (RADAR_SHARE && RADAR_SHARE.radarMapUrl) ? RADAR_SHARE.radarMapUrl : '/radar-map';
+  const base = (()=>{ try{ const u=new URL(base0, window.location.origin); if(RADAR_SHARE && RADAR_SHARE.token) u.searchParams.set('token', RADAR_SHARE.token); if(RADAR_ACCESS && RADAR_ACCESS.accessKey) u.searchParams.set('access', RADAR_ACCESS.accessKey); return u.pathname + (u.search||''); }catch(_){ return base0; } })();
   img.src = base + (base.indexOf('?') >= 0 ? '&' : '?') + 'ts=' + Date.now();
   return img;
 }
@@ -2650,36 +2796,30 @@ function renderRadarPage(){
     refreshRadarShareStatus().then(()=>{ if(state.page==='radar' && !RADAR_SHARE.shared) renderPage(false); }).catch(()=>{});
   }
   const cloud = isCloudMode();
+  const defaultShareUrl = 'https://radar-cloud-pbg4.onrender.com/radar-share?token=GhLfZ8I2za5kmsSlbYmNnpWkFhA-Pq_N';
+  const shownShareUrl = shareUrl || defaultShareUrl;
   const shareHint = RADAR_SHARE.shared
-    ? 'Visualizacao compartilhada (somente leitura).'
-    : (shareEnabled
-      ? (shareUrl
-          ? 'Compartilhamento ATIVO. Copie o link publico abaixo e envie para seu amigo.'
-          : 'Compartilhamento ATIVO. O link publico sera exibido aqui quando este painel estiver acessivel por uma URL publica fixa.')
-      : 'Compartilhamento desligado. Ative para gerar o link de compartilhamento.');
-  const shareExtra = cloud
-    ? `<div class="small muted" style="margin-top:8px;line-height:1.45;">Link fixo hospedado: funciona em qualquer rede/dispositivo. O radar so mostra dados ao vivo quando o app local (PC com FiveM) estiver online enviando snapshots para este site.</div>`
-    : `<div class="small muted" style="margin-top:8px;line-height:1.45;color:#ffcf8a;">Configure a URL hospedada (cloud) + AGENT_KEY em <b>Misc &gt; Quick Actions</b>. O link publico so e gerado pelo servidor hospedado (URL fixa). Nada de site rodando na sua maquina / sem IP local.</div>`;
+    ? 'Visualiza\u00e7\u00e3o compartilhada (somente leitura).'
+    : (shareEnabled ? 'Link ativo. Copie e envie para quem voc\u00ea quiser.' : 'Clique em "Gerar link" para ativar o radar compartilh\u00e1vel.');
   const shareBlock = RADAR_SHARE.shared ? '' : `
       <div class="radar-share" style="margin:0 0 12px 0;padding:12px;border:1px solid #2d2d33;border-radius:12px;background:#121216;">
         <div style="display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin-bottom:10px;">
           <div>
-            <div style="font-weight:700;color:#f3f3f5;">Compartilhar radar (link)</div>
+            <div style="font-weight:700;color:#f3f3f5;">Radar compartilh\u00e1vel</div>
             <div class="small muted" style="margin-top:4px;max-width:900px;line-height:1.45;">${esc(shareHint)}</div>
           </div>
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-            <span class="pill ${shareEnabled?'ok':''}">${shareEnabled?'PUBLICO ATIVO':'DESATIVADO'}</span>
-            <button class="btn sm ${shareEnabled?'danger':'primary'}" onclick="setRadarShareEnabled(${shareEnabled ? 'false' : 'true'})">${shareEnabled?'Desativar link':'Ativar e gerar link'}</button>
-            <button class="btn sm ghost" onclick="refreshRadarShareStatus().then(()=>{ if(state.page==='radar') renderPage(false); })">Atualizar</button>
-            ${shareEnabled ? `<button class="btn sm ghost" onclick="rotateRadarShareLink()">Gerar novo link</button>` : ``}
+            <span class="pill ${shareEnabled?'ok':''}">${shareEnabled?'ATIVO':'DESATIVADO'}</span>
           </div>
         </div>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-          <input id="radarShareUrlOut" class="inp" type="text" readonly value="${esc(shareUrl)}" placeholder="O link publico aparecera aqui automaticamente" style="flex:1;min-width:260px;opacity:${shareUrl?1:.75};">
-          <button class="btn sm" onclick="copyRadarShareLink()" ${(!shareEnabled || !shareUrl) ? 'disabled' : ''}>Copiar link</button>
-          <button class="btn sm ghost" onclick="${shareUrl ? `window.open('${esc(shareUrl)}','_blank')` : 'void(0)'}" ${(!shareEnabled || !shareUrl) ? 'disabled' : ''}>Abrir</button>
+          <input id="radarShareUrlOut" class="inp" type="text" readonly value="${esc(shownShareUrl)}" placeholder="O link p\u00fablico aparecer\u00e1 aqui automaticamente" style="flex:1;min-width:260px;background:#111114;color:#f2f2f5;border:1px solid #3a3a42;opacity:1;-webkit-text-fill-color:#f2f2f5;">
         </div>
-        ${shareExtra}
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px;">
+          <button class="btn sm ${shareEnabled?'danger':'primary'}" onclick="setRadarShareEnabled(${shareEnabled ? 'false' : 'true'})">${shareEnabled?'Desativar link':'Ativar link'}</button>
+          <button class="btn sm" onclick="copyRadarShareLink()">Copiar link</button>
+        </div>
+        ${renderRadarAccessRequests(share)}
         ${share.error ? `<div class="small" style="margin-top:8px;color:#ff9b9b;">${esc(share.error)}</div>` : ''}
       </div>`;
   const radarDesc = RADAR_SHARE.shared
@@ -2721,7 +2861,6 @@ function renderRadarPage(){
         <button class="btn sm radar-fs-btn" id="radarFsBtn" onclick="toggleRadarFullscreen()">Tela cheia</button>
       </div>
       <div class="radar-status" id="radarStatus">Status: ${esc(status)}. Aguardando dados...</div>
-      <div class="small muted" style="padding:8px 2px 0">Observacao: este radar usa as coordenadas reais do jogo (local + entidades) e as desenha no navegador. O modo "Mapa" tenta carregar uma imagem local do mapa (remote/FiveM-External/Assets/radar_map.jpg|png ou radar_map.jpeg/webp) servida pelo proprio painel. Para compartilhar em qualquer rede com URL fixa 24/7, use o deploy <code>cloud/</code> (backend hospedado). O radar ao vivo depende do app local + FiveM abertos enviando snapshots.</div>
     `,'span-2')}
   </div>`;
 }
@@ -2791,7 +2930,7 @@ async function refreshRadar(force=false){
   if(!force && (now - radarLastFetchMs) < minMs) return;
   radarFetchInFlight = true;
   try{
-    const url = (RADAR_SHARE && RADAR_SHARE.shared) ? RADAR_SHARE.publicRadarApi : '/api/radar';
+    const url = (RADAR_SHARE && RADAR_SHARE.shared) ? getRadarPublicApiUrl() : '/api/radar';
     const r = await api(url);
     state.radar = r;
     if(RADAR_SHARE && RADAR_SHARE.shared && r && r.settings && !state._radarSharedSettingsApplied){
@@ -2869,6 +3008,23 @@ function startPolling(){
 }
 
 async function boot(){
+  if(RADAR_SHARE.shared){
+    if(!(RADAR_ACCESS.status === 'approved' && RADAR_ACCESS.accessKey)){
+      showApp();
+      renderRadarAccessGate();
+      if(RADAR_ACCESS.requestId && RADAR_ACCESS.viewerSecret) startRadarAccessPolling();
+      return;
+    }
+    try{ await refreshState(true); }catch(_){ }
+    showApp();
+    state.page = 'radar';
+    state._radarForceMap = true;
+    document.querySelectorAll('.tab[data-page]').forEach(n=>n.classList.toggle('active', n.dataset.page===state.page));
+    renderSidebar(); renderTop(); renderPage();
+    startRadarAnim(); startRadarFastLoop(); refreshRadar(true);
+    setInterval(()=>{ if(state.page==='radar') refreshRadar(); }, 900);
+    return;
+  }
   await refreshState(true);
   showApp();
   state.page = state.page || 'assist';
