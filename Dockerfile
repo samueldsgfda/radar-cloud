@@ -1,8 +1,13 @@
 FROM node:20-alpine
 WORKDIR /app
+
 COPY package*.json ./
-RUN npm ci --omit=dev || npm install --omit=dev
+RUN npm install --omit=dev
+
 COPY . .
-ENV PORT=3000
-EXPOSE 3000
+RUN mkdir -p /app/data
+
+ENV PORT=7860
+EXPOSE 7860
+
 CMD ["npm", "start"]

@@ -299,6 +299,7 @@ function sendPanelHtml(res) {
 
 function sendLandingPage(res) {
   const base = normalizePublicBaseUrl(PUBLIC_BASE_URL) || "";
+  const shareHref = (state.shareEnabled && state.token) ? ("/radar-share?token=" + encodeURIComponent(state.token)) : "";
   const html = `<!doctype html>
 <html lang="pt-BR">
 <head>
@@ -321,7 +322,9 @@ function sendLandingPage(res) {
     <div class="ok">Servidor online</div>
     <h1>ZeroBypass Radar Cloud</h1>
     <p>Este site está hospedado e pronto para receber o radar do agente local.</p>
-    <p class="muted">Para ver o radar compartilhado, use o link completo com token: <code>/radar-share?token=SEU_TOKEN</code></p>
+    <p class="muted">Quem for ver o radar compartilhado só precisa informar o nome e aguardar a aprovação do dono.</p>
+    ${shareHref ? `<p style="margin:16px 0 6px;"><a href="${shareHref}" style="display:inline-block;padding:11px 16px;border-radius:10px;background:linear-gradient(180deg,#b35cff 0%,#9333ea 100%);color:#fff;text-decoration:none;font-weight:700;">Abrir radar compartilhado</a></p>` : ``}
+    <p class="muted">Link direto: <code>/radar-share?token=SEU_TOKEN</code></p>
     <p class="muted">Health check: <a href="/api/health"><code>/api/health</code></a>${base ? `<br>URL pública configurada: <code>${base}</code>` : `<br><b>Atenção:</b> defina <code>PUBLIC_BASE_URL</code> no ambiente para gerar o link fixo corretamente.`}</p>
   </div>
 </body>
@@ -421,6 +424,17 @@ app.get("/radar-map", (req, res) => {
 
 app.get("/api/health", (_req, res) => {
   res.json({ ok: true, service: "zerobypass-cloud-radar", ts: nowMs(), shareEnabled: !!state.shareEnabled, hasAgentKey: !!AGENT_KEY, hasPublicBaseUrl: !!normalizePublicBaseUrl(PUBLIC_BASE_URL), fixedShareToken: !!FIXED_SHARE_TOKEN, lastRadarAgeMs: state.lastRadarMs ? (nowMs() - state.lastRadarMs) : null });
+});
+
+// Logo estatica do ZERO BYPASS (arquivo public/logo.png)
+app.get("/logo.png", (_req, res) => {
+  const logoPath = path.join(__dirname, "public", "logo.png");
+  if (!fs.existsSync(logoPath)) {
+    return res.status(404).type("text/plain; charset=utf-8").send("logo not found");
+  }
+  res.setHeader("Content-Type", "image/png");
+  res.setHeader("Cache-Control", "public, max-age=3600");
+  return res.sendFile(logoPath);
 });
 
 // --- Public access request flow (shared radar viewer asks owner for approval) ---
