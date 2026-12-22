@@ -1,0 +1,17 @@
+{
+  "name": "zerobypass-cloud-radar",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Hosted cloud radar share backend for ZeroBypass (receives agent snapshots and serves public radar link).",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2"
+  }
+}

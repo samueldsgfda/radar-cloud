@@ -1,0 +1,28 @@
+COLE ISSO NO RENDER (valores prontos)
+=====================================
+
+AGENT_KEY=-2xk-gSacpoOanEEscT4mrWAJseWddXwyWYiQ-i8Hng
+SHARE_TOKEN=GhLfZ8I2za5kmsSlbYmNnpWkFhA-Pq_N
+PUBLIC_BASE_URL=https://SEU-SERVICO.onrender.com
+(troque PUBLIC_BASE_URL pelo link real que o Render mostrar depois do deploy)
+
+Build Command: npm install
+Start Command: npm start
+Health Check Path: /api/health
+
+PASSO A PASSO (mais fácil)
+1) Crie conta no GitHub: https://github.com/signup
+2) Crie repo: https://github.com/new  (nome: radar-cloud, Public)
+3) No repo: Add file -> Upload files -> arraste TODOS os arquivos desta pasta cloud
+4) Crie conta no Render: https://render.com (pode entrar com GitHub)
+5) Render -> New + -> Web Service -> conecte o repo radar-cloud
+6) Coloque Build/Start/Health acima
+7) Em Environment adicione AGENT_KEY, SHARE_TOKEN e PUBLIC_BASE_URL
+8) Deploy. Copie a URL final e atualize PUBLIC_BASE_URL se precisar.
+
+NO APP (depois do site no ar):
+Misc > Quick Actions > Radar Online (Cloud 24/7)
+- URL = link do Render
+- AGENT_KEY = (a mesma acima)
+- Salvar configuracao -> Ativar envio
+- Aba Radar -> Ativar e gerar link

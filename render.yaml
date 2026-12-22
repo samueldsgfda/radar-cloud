@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: zerobypass-radar
+    env: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: AGENT_KEY
+        sync: false
+      - key: PUBLIC_BASE_URL
+        sync: false
